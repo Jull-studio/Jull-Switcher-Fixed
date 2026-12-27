@@ -68,7 +68,7 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    name: Create GitHub Release
+    name: Build Signed Release & Publish
     needs: build-and-package
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
@@ -76,21 +76,69 @@ jobs:
       contents: write
 
     steps:
-      - name: Download APK artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: jull-switcher-debug-apk
-          path: release-assets
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Rename APK for release
-        id: apk
+      - name: Verify release signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          SRC_APK="$(find release-assets -maxdepth 2 -type f -name '*.apk' | head -n 1)"
-          if [ -z "$SRC_APK" ]; then
-            echo "No APK file found in release-assets"
+          missing=""
+          if [ -z "$KEYSTORE_BASE64" ]; then missing="$missing KEYSTORE_BASE64"; fi
+          if [ -z "$STORE_PASSWORD" ]; then missing="$missing STORE_PASSWORD"; fi
+          if [ -z "$KEY_PASSWORD" ]; then missing="$missing KEY_PASSWORD"; fi
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required GitHub Secrets for release signing:$missing"
+            echo "Set these secrets in Settings -> Secrets and variables -> Actions (optional: KEY_ALIAS, default: upload)."
+            echo "Refusing to fall back to debug keystore."
             exit 1
           fi
-          DEST_APK="release-assets/Jull-Switcher-build-${{ github.run_number }}.apk"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          KEYSTORE_FILE="$RUNNER_TEMP/release-upload-key.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+
+      - name: Assemble signed release APK
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'upload' }}
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: "1.0.${{ github.run_number }}"
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-upload-key.jks"
+
+      - name: Rename release APK
+        id: apk
+        run: |
+          mkdir -p release-assets
+          SRC_APK="$(find app/build/outputs/apk/release -maxdepth 2 -type f -name '*.apk' | head -n 1)"
+          if [ -z "$SRC_APK" ]; then
+            echo "No release APK file found"
+            exit 1
+          fi
+          DEST_APK="release-assets/Jull-Switcher-1.0.${{ github.run_number }}.apk"
           cp "$SRC_APK" "$DEST_APK"
           echo "apk_path=$DEST_APK" >> "$GITHUB_OUTPUT"
 
@@ -99,14 +147,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          TAG="v1.0.0-build.${{ github.run_number }}"
+          TAG="v1.0.${{ github.run_number }}"
           APK_PATH="${{ steps.apk.outputs.apk_path }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_PATH" --clobber
           else
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
-              --title "Jull Switcher Build #${{ github.run_number }}" \
+              --title "Jull Switcher v1.0.${{ github.run_number }}" \
               --generate-notes
           fi
-
