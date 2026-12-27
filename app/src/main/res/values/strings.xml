@@ -115,6 +115,8 @@
     <string name="msg_account_logged_out">Data login “%1$s” berhasil dihapus.</string>
     <string name="msg_account_evicted">Tab paling lama diistirahatkan (batas 4 aktif). Login tetap tersimpan.</string>
     <string name="msg_profile_cleanup_partial">Data cookie &amp; cache dibersihkan; profil akan dihapus saat restart jika masih dipakai sistem.</string>
+    <string name="msg_profile_cleanup_failed">Gagal membersihkan profil “%1$s”. Ketuk Coba Lagi.</string>
+    <string name="action_retry">Coba Lagi</string>
 
     <!-- Tahap 2: Label & Warna Akun -->
     <string name="dialog_account_label_title">Label akun (opsional)</string>

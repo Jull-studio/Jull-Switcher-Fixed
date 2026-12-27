@@ -165,13 +165,15 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     )
 
     private var stagedUpload: StagedUpload? = null
+    private val pendingLastUrlJobs = mutableMapOf<Long, Job>()
+    private val accountUrlGeneration = mutableMapOf<Long, Long>()
 
     private val _securityState = MutableStateFlow(
         SecurityUiState(authStatus = AppLockHelper.checkStatus(application)),
     )
 
-    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+    private val _snackbarEvents = MutableSharedFlow<SnackbarMessage>(extraBufferCapacity = 8)
+    val snackbarEvents: SharedFlow<SnackbarMessage> = _snackbarEvents.asSharedFlow()
 
     private val runtimeFlow = combine(
         combine(_isDualMode, _secondaryAccountId, _dualSplitRatio) { dual, secId, ratio ->
@@ -245,9 +247,14 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         webViewManager.onUrlChanged = { accountId, url ->
-            if (UrlValidator.isSafeWebUrl(url)) {
-                viewModelScope.launch {
-                    repository.updateAccountLastUrl(accountId, url)
+            val sanitized = UrlValidator.sanitizeLastUrl(url)
+            if (sanitized != null) {
+                val expectedGen = accountUrlGeneration[accountId] ?: 0L
+                pendingLastUrlJobs[accountId]?.cancel()
+                pendingLastUrlJobs[accountId] = viewModelScope.launch {
+                    if ((accountUrlGeneration[accountId] ?: 0L) == expectedGen) {
+                        repository.updateAccountLastUrl(accountId, sanitized)
+                    }
                 }
             }
         }
@@ -625,10 +632,16 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         return colorToHex(AccountColorPalette[colorIndex])
     }
 
+    private fun cancelQueuedLastUrlWrite(accountId: Long) {
+        accountUrlGeneration[accountId] = (accountUrlGeneration[accountId] ?: 0L) + 1L
+        pendingLastUrlJobs.remove(accountId)?.cancel()
+    }
+
     fun confirmLogout(item: AccountSessionItem) {
         _dialogState.value = AppDialogState.None
         _hibernatedIds.value = _hibernatedIds.value - item.account.id
         clearStagedShareIfMatches(item.account.id)
+        cancelQueuedLastUrlWrite(item.account.id)
         MuseResetReminderWorker.cancel(app, item.account.id)
         viewModelScope.launch {
             repository.updateAccountLastUrl(item.account.id, null)
@@ -656,9 +669,17 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 protectedAccountIds = protected,
                 desktopMode = item.account.desktopMode,
             )
-            emitMessage(app.getString(R.string.msg_account_logged_out, item.account.displayName))
-            if (result == ProfileCleanupResult.DATA_CLEARED_ONLY) {
-                emitMessage(app.getString(R.string.msg_profile_cleanup_partial))
+            when (result) {
+                ProfileCleanupResult.FAILED -> emitMessage(
+                    message = app.getString(R.string.msg_profile_cleanup_failed, item.account.displayName),
+                    actionLabel = app.getString(R.string.action_retry),
+                    onAction = { confirmLogout(item) },
+                )
+                ProfileCleanupResult.DATA_CLEARED_ONLY -> {
+                    emitMessage(app.getString(R.string.msg_account_logged_out, item.account.displayName))
+                    emitMessage(app.getString(R.string.msg_profile_cleanup_partial))
+                }
+                else -> emitMessage(app.getString(R.string.msg_account_logged_out, item.account.displayName))
             }
         }
     }
@@ -667,6 +688,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         _dialogState.value = AppDialogState.None
         _hibernatedIds.value = _hibernatedIds.value - item.account.id
         clearStagedShareIfMatches(item.account.id)
+        cancelQueuedLastUrlWrite(item.account.id)
         MuseResetReminderWorker.cancel(app, item.account.id)
         viewModelScope.launch {
             val result = webViewManager.clearAndDeleteProfile(
@@ -674,6 +696,14 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 profileName = item.account.profileName,
                 reloadAfterUrl = null,
             )
+            if (result == ProfileCleanupResult.FAILED) {
+                emitMessage(
+                    message = app.getString(R.string.msg_profile_cleanup_failed, item.account.displayName),
+                    actionLabel = app.getString(R.string.action_retry),
+                    onAction = { confirmDeleteAccount(item) },
+                )
+                return@launch
+            }
             repository.deleteAccount(item.account.id)
             if (_activeAccountId.value == item.account.id) {
                 _activeAccountId.value = null
@@ -692,17 +722,32 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         _dialogState.value = AppDialogState.None
         viewModelScope.launch {
             val accounts = repository.getAccountsForApp(group.app.id)
+            var anyFailed = false
             for (account in accounts) {
                 _hibernatedIds.value = _hibernatedIds.value - account.id
                 clearStagedShareIfMatches(account.id)
+                cancelQueuedLastUrlWrite(account.id)
                 MuseResetReminderWorker.cancel(app, account.id)
-                webViewManager.clearAndDeleteProfile(
+                val result = webViewManager.clearAndDeleteProfile(
                     accountId = account.id,
                     profileName = account.profileName,
                     reloadAfterUrl = null,
                 )
+                if (result == ProfileCleanupResult.FAILED) {
+                    anyFailed = true
+                    continue
+                }
+                repository.deleteAccount(account.id)
                 if (_activeAccountId.value == account.id) _activeAccountId.value = null
                 if (_secondaryAccountId.value == account.id) _secondaryAccountId.value = null
+            }
+            if (anyFailed) {
+                emitMessage(
+                    message = app.getString(R.string.msg_profile_cleanup_failed, group.app.name),
+                    actionLabel = app.getString(R.string.action_retry),
+                    onAction = { confirmDeleteApp(group) },
+                )
+                return@launch
             }
             repository.deleteApp(group.app.id)
             emitMessage(app.getString(R.string.msg_app_deleted, group.app.name))
@@ -1022,8 +1067,18 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         emitMessage(message)
     }
 
-    private fun emitMessage(message: String) {
-        _snackbarEvents.tryEmit(message)
+    private fun emitMessage(
+        message: String,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
+    ) {
+        _snackbarEvents.tryEmit(
+            SnackbarMessage(
+                message = message,
+                actionLabel = actionLabel,
+                onAction = onAction,
+            ),
+        )
     }
 
     private fun colorToHex(color: Color): String {
