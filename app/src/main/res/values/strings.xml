@@ -39,6 +39,8 @@
 
     <!-- Tab -->
     <string name="tab_add_account">Tambah akun baru</string>
+    <string name="loading_state_label">Memuat…</string>
+    <string name="active_domain_desc">Domain halaman aktif: %1$s</string>
 
     <!-- Layar Kelola Aplikasi & Akun -->
     <string name="manage_title">Aplikasi &amp; Akun</string>

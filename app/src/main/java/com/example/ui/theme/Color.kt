@@ -14,13 +14,13 @@ val NeuOutline = Color(0xFF3B4252)
 // Text colors
 val NeuTextPrimary = Color(0xFFE6E9F0)   // ~11.8:1 on #262A33
 val NeuTextSecondary = Color(0xFFB0B8C9) // ~6.9:1 on #262A33
-val NeuTextMuted = Color(0xFF8F98AD)     // ~4.9:1 on #262A33
+val NeuTextMuted = Color(0xFFA3ADBF)     // >= 4.9:1 on #303642 and #24314D
 
 // Accents & semantic
-val NeuAccent = Color(0xFF7DA2FF)        // ~5.6:1 on #262A33
+val NeuAccent = Color(0xFF7DA2FF)        // >= 4.9:1 on #303642 and #24314D
 val NeuAccentDeep = Color(0xFF567BE0)
 val NeuOnAccent = Color(0xFF101520)      // ~8.2:1 on #7DA2FF
-val NeuAccentContainer = Color(0xFF2F3D5E)
+val NeuAccentContainer = Color(0xFF24314D)
 
 val NeuSuccess = Color(0xFF5CD6A9)       // ~7.9:1 on #262A33
 val NeuSuccessContainer = Color(0xFF213C35)
