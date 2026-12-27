@@ -150,13 +150,7 @@ class MainActivity : FragmentActivity() {
     ) { uri ->
         clearSuppressBackgroundLock()
         if (uri == null) return@registerForActivityResult
-        runCatching {
-            val content = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                ?: error("Input stream null")
-            viewModel.importBackupJson(content)
-        }.onFailure {
-            viewModel.notifyMessage(getString(R.string.msg_backup_import_failed))
-        }
+        viewModel.importBackupFromUri(contentResolver, uri)
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(

@@ -95,6 +95,7 @@ fun AppEditDialog(
     var url by remember(existing) { mutableStateOf(existing?.url.orEmpty()) }
     var nameError by remember { mutableStateOf<Int?>(null) }
     var urlError by remember { mutableStateOf<Int?>(null) }
+    var isSaving by remember(existing) { mutableStateOf(false) }
 
     val fieldColors = neuTextFieldColors()
 
@@ -156,6 +157,7 @@ fun AppEditDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
+                enabled = !isSaving,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("dialog_cancel_button"),
@@ -165,7 +167,9 @@ fun AppEditDialog(
         },
         confirmButton = {
             Button(
+                enabled = !isSaving,
                 onClick = {
+                    if (isSaving) return@Button
                     val trimmedName = name.trim()
                     val normalizedUrl = UrlValidator.normalizeAndValidate(url)
                     var valid = true
@@ -178,6 +182,7 @@ fun AppEditDialog(
                         valid = false
                     }
                     if (valid && normalizedUrl != null) {
+                        isSaving = true
                         onSave(trimmedName, normalizedUrl)
                     }
                 },
@@ -214,6 +219,7 @@ fun AccountEditDialog(
     }
     var nameError by remember { mutableStateOf<Int?>(null) }
     var appError by remember { mutableStateOf<Int?>(null) }
+    var isSaving by remember(existing) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -439,6 +445,7 @@ fun AccountEditDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
+                enabled = !isSaving,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("dialog_cancel_button"),
@@ -448,7 +455,9 @@ fun AccountEditDialog(
         },
         confirmButton = {
             Button(
+                enabled = !isSaving,
                 onClick = {
+                    if (isSaving) return@Button
                     val trimmed = displayName.trim()
                     var valid = true
                     if (existing == null && selectedAppId <= 0L) {
@@ -460,6 +469,7 @@ fun AccountEditDialog(
                         valid = false
                     }
                     if (valid) {
+                        isSaving = true
                         onSave(selectedAppId, trimmed, label.trim(), selectedColorHex)
                     }
                 },

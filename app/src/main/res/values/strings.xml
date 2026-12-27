@@ -227,12 +227,14 @@
     <string name="msg_backup_imported_skipped">Dipulihkan: %1$d aplikasi baru, %2$d akun baru (%3$d dilewati).</string>
     <string name="msg_backup_import_invalid">File backup tidak valid atau bukan format Jull Switcher.</string>
     <string name="msg_backup_import_failed">Gagal membaca file backup JSON.</string>
+    <string name="msg_backup_too_large">File backup terlalu besar (maks. 2 MB).</string>
 
     <!-- Tahap 4: Usage Muse -->
     <string name="nav_muse">Muse</string>
     <string name="muse_check_usage">Cek usage</string>
     <string name="muse_read_now">Baca</string>
     <string name="muse_unreadable">Tidak terbaca</string>
+    <string name="muse_check_failed_badge">Gagal dicek</string>
     <string name="muse_never_checked">Belum dicek</string>
     <string name="muse_used_format">%1$d%% terpakai</string>
     <string name="muse_label_percent">Terpakai</string>
@@ -252,7 +254,7 @@
     <string name="muse_guide_checking">Mencari halaman Settings &gt; General &gt; Usage…</string>
     <string name="muse_msg_wrong_domain">Buka halaman muse.ai terlebih dahulu sebelum menekan Baca.</string>
     <string name="muse_msg_read_ok">Usage “%1$s” diperbarui (%2$s).</string>
-    <string name="muse_msg_read_empty">Tidak ada data usage yang terbaca di halaman ini (ditulis “Tidak terbaca”).</string>
+    <string name="muse_msg_read_empty">Gagal membaca usage baru. Data dan pengingat lama dipertahankan.</string>
     <string name="muse_msg_reminder_set">Pengingat reset dijadwalkan untuk “%1$s”.</string>
     <string name="muse_notif_channel_name">Pengingat Reset Muse</string>
     <string name="muse_notif_channel_desc">Notifikasi saat tanggal reset kuota akun Muse yang terbaca telah tiba.</string>
