@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -30,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.security.DeviceAuthStatus
 import com.example.ui.components.neuRaisedSurface
 import com.example.ui.components.neuSunkenSurface
 import com.example.ui.theme.NeuAccent
@@ -37,12 +39,16 @@ import com.example.ui.theme.NeuBase
 import com.example.ui.theme.NeuOnAccent
 import com.example.ui.theme.NeuTextPrimary
 import com.example.ui.theme.NeuTextSecondary
+import com.example.ui.theme.NeuWarning
 
 @Composable
 fun LockScreenOverlay(
+    authStatus: DeviceAuthStatus = DeviceAuthStatus.AVAILABLE,
     onUnlockClick: () -> Unit,
+    onOpenDeviceSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val authAvailable = authStatus == DeviceAuthStatus.AVAILABLE
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -69,7 +75,7 @@ fun LockScreenOverlay(
                 Icon(
                     imageVector = Icons.Rounded.Lock,
                     contentDescription = null,
-                    tint = NeuAccent,
+                    tint = if (authAvailable) NeuAccent else NeuWarning,
                     modifier = Modifier.size(34.dp),
                 )
             }
@@ -81,36 +87,64 @@ fun LockScreenOverlay(
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = stringResource(R.string.lock_screen_subtitle),
+                text = stringResource(
+                    if (authAvailable) R.string.lock_screen_subtitle else R.string.lock_screen_auth_unavailable_body,
+                ),
                 style = MaterialTheme.typography.bodyMedium,
-                color = NeuTextSecondary,
+                color = if (authAvailable) NeuTextSecondary else NeuWarning,
                 textAlign = TextAlign.Center,
             )
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            Button(
-                onClick = onUnlockClick,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = NeuAccent,
-                    contentColor = NeuOnAccent,
-                ),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .testTag("unlock_app_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Fingerprint,
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.lock_unlock_button),
-                    style = MaterialTheme.typography.labelLarge,
-                )
+            if (authAvailable) {
+                Button(
+                    onClick = onUnlockClick,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeuAccent,
+                        contentColor = NeuOnAccent,
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("unlock_app_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Fingerprint,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.lock_unlock_button),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            } else {
+                Button(
+                    onClick = onOpenDeviceSettings,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeuAccent,
+                        contentColor = NeuOnAccent,
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("open_device_lock_settings_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.lock_open_settings_button),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
             }
         }
     }
