@@ -616,6 +616,48 @@ class WebViewSessionManager(private val appContext: Context) {
         return if (deleted) ProfileCleanupResult.FULLY_DELETED else ProfileCleanupResult.DATA_CLEARED_ONLY
     }
 
+    fun pauseAllWebViews() {
+        var pausedAny = false
+        pool.values.forEach { managed ->
+            runCatching {
+                managed.webView.onPause()
+                if (!pausedAny) {
+                    managed.webView.pauseTimers()
+                    pausedAny = true
+                }
+            }
+        }
+        activePopup?.let { popup ->
+            runCatching {
+                popup.webView.onPause()
+                if (!pausedAny) {
+                    popup.webView.pauseTimers()
+                }
+            }
+        }
+    }
+
+    fun resumeAllWebViews() {
+        var resumedTimers = false
+        pool.values.forEach { managed ->
+            runCatching {
+                if (!resumedTimers) {
+                    managed.webView.resumeTimers()
+                    resumedTimers = true
+                }
+                managed.webView.onResume()
+            }
+        }
+        activePopup?.let { popup ->
+            runCatching {
+                if (!resumedTimers) {
+                    popup.webView.resumeTimers()
+                }
+                popup.webView.onResume()
+            }
+        }
+    }
+
     fun destroyAll() {
         exitFullscreen()
         clearFind()

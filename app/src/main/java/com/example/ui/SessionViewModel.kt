@@ -314,7 +314,12 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             val darkMode = preferences.webDarkModeEnabled.first()
             val thirdPartyCookies = preferences.thirdPartyCookiesEnabled.first()
             val status = AppLockHelper.checkStatus(app)
-            val shouldLockInitially = lockEnabled && status == DeviceAuthStatus.AVAILABLE
+            // Fail-closed: if App Lock is enabled, remain locked even when device auth is unavailable.
+            val shouldLockInitially = lockEnabled
+            if (shouldLockInitially) {
+                webViewManager.exitFullscreen()
+                webViewManager.pauseAllWebViews()
+            }
             val hasNotificationPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 ContextCompat.checkSelfPermission(
                     app,
@@ -917,8 +922,18 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     fun lockNowIfEnabled() {
         val current = _securityState.value
         val status = AppLockHelper.checkStatus(app)
-        if (current.appLockEnabled && status == DeviceAuthStatus.AVAILABLE) {
+        if (current.appLockEnabled) {
+            webViewManager.exitFullscreen()
+            webViewManager.pauseAllWebViews()
             _securityState.value = current.copy(isLocked = true, authStatus = status)
+        }
+    }
+
+    fun pauseWebViews() = webViewManager.pauseAllWebViews()
+
+    fun resumeWebViews() {
+        if (!_securityState.value.isLocked) {
+            webViewManager.resumeAllWebViews()
         }
     }
 
@@ -990,13 +1005,17 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     fun onAppBackgrounded() {
         val current = _securityState.value
-        if (current.appLockEnabled && AppLockHelper.checkStatus(app) == DeviceAuthStatus.AVAILABLE) {
-            _securityState.value = current.copy(isLocked = true)
+        val status = AppLockHelper.checkStatus(app)
+        webViewManager.exitFullscreen()
+        webViewManager.pauseAllWebViews()
+        if (current.appLockEnabled) {
+            _securityState.value = current.copy(isLocked = true, authStatus = status)
         }
     }
 
     fun onUnlocked() {
         _securityState.value = _securityState.value.copy(isLocked = false)
+        webViewManager.resumeAllWebViews()
     }
 
     fun notifyMessage(message: String) {

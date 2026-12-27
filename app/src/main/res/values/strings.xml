@@ -165,6 +165,9 @@
     <string name="msg_lock_cancelled">Verifikasi dibatalkan. Ketuk Buka Kunci untuk mencoba lagi.</string>
     <string name="msg_lock_error">Verifikasi gagal: %1$s</string>
     <string name="msg_lock_cannot_enable">Aktifkan PIN, pola, atau biometrik di Pengaturan perangkat terlebih dahulu.</string>
+    <string name="lock_screen_auth_unavailable_body">Autentikasi perangkat (PIN/pola/biometrik) belum aktif atau tidak tersedia. Demi keamanan, Jull Switcher tetap terkunci.</string>
+    <string name="lock_open_settings_button">Buka Pengaturan Kunci Layar</string>
+    <string name="lock_open_settings_failed">Tidak dapat membuka pengaturan keamanan perangkat.</string>
 
     <!-- Tahap 3: Mode Ganda -->
     <string name="dual_mode_toggle">Mode ganda</string>
