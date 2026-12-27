@@ -132,6 +132,16 @@ object UrlValidator {
         return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
     }
 
+    /**
+     * Returns a sanitized HTTPS URL suitable for persisting in last_url, or null if the URL
+     * is unsafe, looks like a login/token/OAuth page, or cannot be stripped cleanly.
+     */
+    fun sanitizeLastUrl(url: String?): String? {
+        if (!isSafeWebUrl(url)) return null
+        if (isLikelyLoginUrl(url)) return null
+        return stripQueryAndFragment(url)
+    }
+
     fun isConfirmableExternalScheme(scheme: String?): Boolean {
         return scheme?.lowercase(Locale.ROOT) in setOf("mailto", "tel", "sms", "http")
     }

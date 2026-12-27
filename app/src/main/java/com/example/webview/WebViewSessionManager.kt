@@ -82,6 +82,7 @@ enum class ProfileCleanupResult {
     FULLY_DELETED,
     DATA_CLEARED_ONLY,
     UNSUPPORTED,
+    FAILED,
 }
 
 sealed interface DownloadEvent {
@@ -616,6 +617,48 @@ class WebViewSessionManager(private val appContext: Context) {
         return if (deleted) ProfileCleanupResult.FULLY_DELETED else ProfileCleanupResult.DATA_CLEARED_ONLY
     }
 
+    fun pauseAllWebViews() {
+        var pausedAny = false
+        pool.values.forEach { managed ->
+            runCatching {
+                managed.webView.onPause()
+                if (!pausedAny) {
+                    managed.webView.pauseTimers()
+                    pausedAny = true
+                }
+            }
+        }
+        activePopup?.let { popup ->
+            runCatching {
+                popup.webView.onPause()
+                if (!pausedAny) {
+                    popup.webView.pauseTimers()
+                }
+            }
+        }
+    }
+
+    fun resumeAllWebViews() {
+        var resumedTimers = false
+        pool.values.forEach { managed ->
+            runCatching {
+                if (!resumedTimers) {
+                    managed.webView.resumeTimers()
+                    resumedTimers = true
+                }
+                managed.webView.onResume()
+            }
+        }
+        activePopup?.let { popup ->
+            runCatching {
+                if (!resumedTimers) {
+                    popup.webView.resumeTimers()
+                }
+                popup.webView.onResume()
+            }
+        }
+    }
+
     fun destroyAll() {
         exitFullscreen()
         clearFind()
@@ -690,6 +733,10 @@ class WebViewSessionManager(private val appContext: Context) {
                     fileChooserParams: FileChooserParams?,
                 ): Boolean {
                     if (filePathCallback == null) return false
+                    if (isAccountActive?.invoke(accountId) != true) {
+                        filePathCallback.onReceiveValue(null)
+                        return false
+                    }
                     val handler = onFileChooserRequested
                     if (handler == null) {
                         filePathCallback.onReceiveValue(null)
@@ -747,8 +794,11 @@ class WebViewSessionManager(private val appContext: Context) {
                     val scheme = uri.scheme?.lowercase().orEmpty()
                     // Permit HTTPS navigation strictly inside the same isolated profile.
                     if (scheme == "https") return false
-                    // Confirm mailto/tel/sms/http before handing off to an external app.
-                    if (UrlValidator.isConfirmableExternalScheme(scheme)) {
+                    // Confirm mailto/tel/sms/http only for the active account and user tap.
+                    if (UrlValidator.isConfirmableExternalScheme(scheme) &&
+                        isAccountActive?.invoke(accountId) == true &&
+                        request.hasGesture()
+                    ) {
                         onExternalLinkRequested?.invoke(uri.toString(), scheme)
                     }
                     return true
@@ -916,6 +966,10 @@ class WebViewSessionManager(private val appContext: Context) {
                     fileChooserParams: FileChooserParams?,
                 ): Boolean {
                     if (filePathCallback == null) return false
+                    if (isAccountActive?.invoke(accountId) != true) {
+                        filePathCallback.onReceiveValue(null)
+                        return false
+                    }
                     val handler = onFileChooserRequested
                     if (handler == null) {
                         filePathCallback.onReceiveValue(null)
@@ -958,7 +1012,10 @@ class WebViewSessionManager(private val appContext: Context) {
                     val uri: Uri = request?.url ?: return true
                     val scheme = uri.scheme?.lowercase().orEmpty()
                     if (scheme == "https") return false
-                    if (UrlValidator.isConfirmableExternalScheme(scheme)) {
+                    if (UrlValidator.isConfirmableExternalScheme(scheme) &&
+                        isAccountActive?.invoke(accountId) == true &&
+                        request.hasGesture()
+                    ) {
                         onExternalLinkRequested?.invoke(uri.toString(), scheme)
                     }
                     return true
@@ -1098,6 +1155,9 @@ class WebViewSessionManager(private val appContext: Context) {
         // Route HTTPS downloads via DownloadManager using ONLY this profile's cookies,
         // and route same-origin blob: downloads securely for the active account.
         webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            if (isAccountActive?.invoke(accountId) != true) {
+                return@setDownloadListener
+            }
             val safeUrl = url?.trim().orEmpty()
             when {
                 safeUrl.startsWith("https://", ignoreCase = true) -> {

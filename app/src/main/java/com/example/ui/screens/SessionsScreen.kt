@@ -312,6 +312,76 @@ fun SessionsScreen(
                     }
                 }
 
+                // Always-visible compact navigation strip: Back, active domain, Reload.
+                if (activeSession != null) {
+                    val activeHostText = UrlValidator.extractHost(
+                        primaryPageState?.currentUrl?.ifBlank { activeSession.app.url } ?: activeSession.app.url,
+                    ).ifBlank { activeSession.app.name }
+                    val domainDesc = stringResource(R.string.active_domain_desc, activeHostText)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .background(NeuSurfaceSunken)
+                            .padding(horizontal = 4.dp)
+                            .testTag("compact_domain_nav_bar"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        IconButton(
+                            onClick = { onBack(activeSession) },
+                            enabled = primaryPageState?.canGoBack == true && !isPrimaryHibernated,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("nav_bar_back_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back),
+                                tint = if (primaryPageState?.canGoBack == true && !isPrimaryHibernated) NeuTextPrimary else NeuTextMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { contentDescription = domainDesc }
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = activeAccountColor,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = activeHostText,
+                                style = MonoCaptionStyle.copy(fontWeight = FontWeight.Medium),
+                                color = NeuTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("nav_bar_active_domain"),
+                            )
+                        }
+                        IconButton(
+                            onClick = { onReload(activeSession) },
+                            enabled = !isPrimaryHibernated,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("nav_bar_reload_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.action_reload),
+                                tint = if (!isPrimaryHibernated) NeuTextPrimary else NeuTextMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
                 AnimatedVisibility(
                     visible = canFilterAccounts && showAccountFilterStrip,
                     enter = fadeIn(),
@@ -334,7 +404,20 @@ fun SessionsScreen(
                             .weight(1f)
                             .fillMaxWidth()
                             .background(NeuBase),
-                    )
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(color = NeuAccent)
+                            Text(
+                                text = stringResource(R.string.loading_state_label),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = NeuTextSecondary,
+                            )
+                        }
+                    }
                 }
 
                 !uiState.poolSnapshot.isMultiProfileSupported -> {
@@ -638,6 +721,12 @@ private fun UnifiedSessionTopBar(
             .testTag("unified_session_top_bar"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val duplicateNames = remember(sessions) {
+            sessions.groupingBy { it.account.displayName.trim().lowercase() }
+                .eachCount()
+                .filterValues { it > 1 }
+                .keys
+        }
         LazyRow(
             modifier = Modifier
                 .weight(1f)
@@ -651,20 +740,39 @@ private fun UnifiedSessionTopBar(
                 val isInMemory = activeInMemoryIds.contains(item.account.id)
                 val isHibernated = hibernatedIds.contains(item.account.id)
                 val color = parseAccountColor(item.account.colorHex)
+                val isDuplicate = duplicateNames.contains(item.account.displayName.trim().lowercase())
+                val suffix = item.account.label.trim().ifBlank { item.app.name }
+                val tabLabel = if (isDuplicate) "${item.account.displayName} · $suffix" else item.account.displayName
+                val tabA11y = buildString {
+                    append(item.account.displayName)
+                    append(", ")
+                    append(item.app.name)
+                    if (item.account.label.isNotBlank()) {
+                        append(", ")
+                        append(item.account.label)
+                    }
+                    if (isHibernated) {
+                        append(", ")
+                        append("dihibernasi")
+                    }
+                }
 
                 Box(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .clickable(role = Role.Tab, onClick = { onSelectAccount(item.account.id) })
-                        .semantics { selected = isSelected }
+                        .semantics {
+                            selected = isSelected
+                            contentDescription = tabA11y
+                        }
                         .testTag("account_tab_${item.account.id}"),
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(
                         modifier = Modifier
                             .height(36.dp)
-                            .widthIn(max = 152.dp)
+                            .widthIn(max = 180.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (isSelected) NeuSurfaceElevated else NeuBase.copy(alpha = 0.6f))
                             .border(
@@ -692,7 +800,7 @@ private fun UnifiedSessionTopBar(
                             )
                         }
                         Text(
-                            text = item.account.displayName,
+                            text = tabLabel,
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             ),

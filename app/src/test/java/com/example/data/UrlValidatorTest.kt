@@ -82,4 +82,22 @@ class UrlValidatorTest {
         assertFalse(UrlValidator.isConfirmableExternalScheme("intent"))
         assertFalse(UrlValidator.isConfirmableExternalScheme(null))
     }
+
+    @Test
+    fun sanitizeLastUrl_rejectsLoginAndStripsQueryFragment() {
+        assertNull(UrlValidator.sanitizeLastUrl(null))
+        assertNull(UrlValidator.sanitizeLastUrl(""))
+        assertNull(UrlValidator.sanitizeLastUrl("http://muse.ai/home"))
+        assertNull(UrlValidator.sanitizeLastUrl("https://muse.ai/login"))
+        assertNull(UrlValidator.sanitizeLastUrl("https://muse.ai/callback?code=abc&state=xyz"))
+        assertNull(UrlValidator.sanitizeLastUrl("https://muse.ai/home?access_token=secret"))
+        assertEquals(
+            "https://claude.ai/chats",
+            UrlValidator.sanitizeLastUrl("https://claude.ai/chats?filter=recent#top"),
+        )
+        assertEquals(
+            "https://muse.ai/settings/general",
+            UrlValidator.sanitizeLastUrl("https://muse.ai/settings/general"),
+        )
+    }
 }

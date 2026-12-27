@@ -106,27 +106,33 @@ object MuseUsageParser {
             return innerHasRemaining || remainingBeforeRegex.containsMatchIn(before) || remainingAfterRegex.containsMatchIn(after)
         }
 
-        // Explicit patterns like "42% used", "42% terpakai", "75% of limit" (NOT "% of quota remaining")
+        // Explicit patterns like "42% used", "42.5% used", "42% terpakai", "75% of limit" (NOT "% of quota remaining")
         val p1 = Regex(
-            """\b(\d{1,3})[ \t]*%[ \t]*(?:used|terpakai|of[ \t]+(?:your[ \t]+)?(?:limit|quota)|kuota|usage)\b""",
+            """\b(\d{1,3}(?:[.,]\d{1,2})?)[ \t]*%[ \t]*(?:used|terpakai|of[ \t]+(?:your[ \t]+)?(?:limit|quota)|kuota|usage)\b""",
             RegexOption.IGNORE_CASE,
         )
         for (m in p1.findAll(text)) {
             if (isRemainingMatch(m)) continue
-            m.groupValues[1].toIntOrNull()?.takeIf { it in 0..100 }?.let { return it }
+            parsePercentValue(m.groupValues[1])?.let { return it }
         }
 
-        // Explicit patterns like "Usage: 42%", "Used 65%", "Terpakai: 80%" (skip "Usage: 60% remaining")
+        // Explicit patterns like "Usage: 42%", "Usage: 42.5%", "Used 65%", "Terpakai: 80%" (skip "Usage: 60% remaining")
         val p2 = Regex(
-            """\b(?:usage|used|terpakai|pemakaian)\b[^%\n]{0,24}?(\d{1,3})[ \t]*%""",
+            """\b(?:usage|used|terpakai|pemakaian)\b[^%\n]{0,24}?(\d{1,3}(?:[.,]\d{1,2})?)[ \t]*%""",
             RegexOption.IGNORE_CASE,
         )
         for (m in p2.findAll(text)) {
             if (isRemainingMatch(m)) continue
-            m.groupValues[1].toIntOrNull()?.takeIf { it in 0..100 }?.let { return it }
+            parsePercentValue(m.groupValues[1])?.let { return it }
         }
 
         return null
+    }
+
+    private fun parsePercentValue(raw: String): Int? {
+        val value = raw.replace(',', '.').toDoubleOrNull() ?: return null
+        if (value !in 0.0..100.0) return null
+        return kotlin.math.round(value).toInt().coerceIn(0, 100)
     }
 
     private fun parseRemainingTokens(text: String): String? {

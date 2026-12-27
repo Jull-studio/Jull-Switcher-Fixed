@@ -39,6 +39,8 @@
 
     <!-- Tab -->
     <string name="tab_add_account">Tambah akun baru</string>
+    <string name="loading_state_label">Memuat…</string>
+    <string name="active_domain_desc">Domain halaman aktif: %1$s</string>
 
     <!-- Layar Kelola Aplikasi & Akun -->
     <string name="manage_title">Aplikasi &amp; Akun</string>
@@ -115,6 +117,8 @@
     <string name="msg_account_logged_out">Data login “%1$s” berhasil dihapus.</string>
     <string name="msg_account_evicted">Tab paling lama diistirahatkan (batas 4 aktif). Login tetap tersimpan.</string>
     <string name="msg_profile_cleanup_partial">Data cookie &amp; cache dibersihkan; profil akan dihapus saat restart jika masih dipakai sistem.</string>
+    <string name="msg_profile_cleanup_failed">Gagal membersihkan profil “%1$s”. Ketuk Coba Lagi.</string>
+    <string name="action_retry">Coba Lagi</string>
 
     <!-- Tahap 2: Label & Warna Akun -->
     <string name="dialog_account_label_title">Label akun (opsional)</string>
@@ -165,6 +169,9 @@
     <string name="msg_lock_cancelled">Verifikasi dibatalkan. Ketuk Buka Kunci untuk mencoba lagi.</string>
     <string name="msg_lock_error">Verifikasi gagal: %1$s</string>
     <string name="msg_lock_cannot_enable">Aktifkan PIN, pola, atau biometrik di Pengaturan perangkat terlebih dahulu.</string>
+    <string name="lock_screen_auth_unavailable_body">Autentikasi perangkat (PIN/pola/biometrik) belum aktif atau tidak tersedia. Demi keamanan, Jull Switcher tetap terkunci.</string>
+    <string name="lock_open_settings_button">Buka Pengaturan Kunci Layar</string>
+    <string name="lock_open_settings_failed">Tidak dapat membuka pengaturan keamanan perangkat.</string>
 
     <!-- Tahap 3: Mode Ganda -->
     <string name="dual_mode_toggle">Mode ganda</string>
@@ -222,12 +229,14 @@
     <string name="msg_backup_imported_skipped">Dipulihkan: %1$d aplikasi baru, %2$d akun baru (%3$d dilewati).</string>
     <string name="msg_backup_import_invalid">File backup tidak valid atau bukan format Jull Switcher.</string>
     <string name="msg_backup_import_failed">Gagal membaca file backup JSON.</string>
+    <string name="msg_backup_too_large">File backup terlalu besar (maks. 2 MB).</string>
 
     <!-- Tahap 4: Usage Muse -->
     <string name="nav_muse">Muse</string>
     <string name="muse_check_usage">Cek usage</string>
     <string name="muse_read_now">Baca</string>
     <string name="muse_unreadable">Tidak terbaca</string>
+    <string name="muse_check_failed_badge">Gagal dicek</string>
     <string name="muse_never_checked">Belum dicek</string>
     <string name="muse_used_format">%1$d%% terpakai</string>
     <string name="muse_label_percent">Terpakai</string>
@@ -247,7 +256,7 @@
     <string name="muse_guide_checking">Mencari halaman Settings &gt; General &gt; Usage…</string>
     <string name="muse_msg_wrong_domain">Buka halaman muse.ai terlebih dahulu sebelum menekan Baca.</string>
     <string name="muse_msg_read_ok">Usage “%1$s” diperbarui (%2$s).</string>
-    <string name="muse_msg_read_empty">Tidak ada data usage yang terbaca di halaman ini (ditulis “Tidak terbaca”).</string>
+    <string name="muse_msg_read_empty">Gagal membaca usage baru. Data dan pengingat lama dipertahankan.</string>
     <string name="muse_msg_reminder_set">Pengingat reset dijadwalkan untuk “%1$s”.</string>
     <string name="muse_notif_channel_name">Pengingat Reset Muse</string>
     <string name="muse_notif_channel_desc">Notifikasi saat tanggal reset kuota akun Muse yang terbaca telah tiba.</string>

@@ -99,13 +99,27 @@ class MainActivity : FragmentActivity() {
 
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingStorageDownloadAction: (() -> Unit)? = null
-    private var suppressNextBackgroundLock = false
+    private var suppressLockDeadlineMs: Long = 0L
     private var promptActive = false
+
+    private fun armSuppressBackgroundLock(ttlMs: Long = SUPPRESS_LOCK_TTL_MS) {
+        suppressLockDeadlineMs = SystemClock.elapsedRealtime() + ttlMs
+    }
+
+    private fun clearSuppressBackgroundLock() {
+        suppressLockDeadlineMs = 0L
+    }
+
+    private fun consumeSuppressBackgroundLock(): Boolean {
+        val deadline = suppressLockDeadlineMs
+        suppressLockDeadlineMs = 0L
+        return deadline > 0L && SystemClock.elapsedRealtime() <= deadline
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        suppressNextBackgroundLock = false
+        clearSuppressBackgroundLock()
         val callback = pendingFileCallback
         pendingFileCallback = null
         if (callback == null) return@registerForActivityResult
@@ -117,7 +131,7 @@ class MainActivity : FragmentActivity() {
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        suppressNextBackgroundLock = false
+        clearSuppressBackgroundLock()
         if (uri == null) return@registerForActivityResult
         val (json, appCount, accountCount) = viewModel.buildBackupExportJson()
         runCatching {
@@ -134,21 +148,15 @@ class MainActivity : FragmentActivity() {
     private val importBackupLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        suppressNextBackgroundLock = false
+        clearSuppressBackgroundLock()
         if (uri == null) return@registerForActivityResult
-        runCatching {
-            val content = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                ?: error("Input stream null")
-            viewModel.importBackupJson(content)
-        }.onFailure {
-            viewModel.notifyMessage(getString(R.string.msg_backup_import_failed))
-        }
+        viewModel.importBackupFromUri(contentResolver, uri)
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        suppressNextBackgroundLock = false
+        clearSuppressBackgroundLock()
         if (!granted) {
             viewModel.setKeepAliveEnabled(false, silent = true)
             viewModel.notifyMessage(getString(R.string.msg_notif_permission_denied))
@@ -160,7 +168,7 @@ class MainActivity : FragmentActivity() {
     private val storagePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        suppressNextBackgroundLock = false
+        clearSuppressBackgroundLock()
         val action = pendingStorageDownloadAction
         pendingStorageDownloadAction = null
         if (granted) {
@@ -173,7 +181,7 @@ class MainActivity : FragmentActivity() {
     private val testNotifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        suppressNextBackgroundLock = false
+        clearSuppressBackgroundLock()
         if (granted) {
             viewModel.triggerTestResetNotification()
         } else {
@@ -199,7 +207,7 @@ class MainActivity : FragmentActivity() {
                 }
                 viewModel.webViewManager.onStoragePermissionNeeded = { onGranted ->
                     pendingStorageDownloadAction = onGranted
-                    suppressNextBackgroundLock = true
+                    armSuppressBackgroundLock()
                     storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 }
                 onDispose {
@@ -216,15 +224,16 @@ class MainActivity : FragmentActivity() {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_RESUME -> {
-                            suppressNextBackgroundLock = false
+                            clearSuppressBackgroundLock()
                             viewModel.refreshAuthStatus()
+                            viewModel.resumeWebViews()
                         }
                         Lifecycle.Event.ON_STOP -> {
                             viewModel.flushCookies()
-                            if (!isChangingConfigurations && !promptActive) {
-                                if (suppressNextBackgroundLock) {
-                                    suppressNextBackgroundLock = false
-                                } else {
+                            if (!isChangingConfigurations) {
+                                viewModel.exitFullscreen()
+                                viewModel.pauseWebViews()
+                                if (!promptActive && !consumeSuppressBackgroundLock()) {
                                     viewModel.onAppBackgrounded()
                                 }
                             }
@@ -240,14 +249,15 @@ class MainActivity : FragmentActivity() {
                 SessionSwitcherRoot(
                     viewModel = viewModel,
                     onRequestUnlock = { triggerBiometricUnlock() },
+                    onOpenDeviceSettings = { openDeviceSecuritySettings() },
                     onToggleKeepAlive = { enabled -> handleKeepAliveToggle(enabled) },
                     onTestResetNotification = { handleTestResetNotification() },
                     onExportBackup = {
-                        suppressNextBackgroundLock = true
+                        armSuppressBackgroundLock()
                         exportBackupLauncher.launch("session_switcher_backup.json")
                     },
                     onImportBackup = {
-                        suppressNextBackgroundLock = true
+                        armSuppressBackgroundLock()
                         importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                     },
                     onCopyCleanUrl = { cleanUrl -> copyCleanUrl(cleanUrl) },
@@ -277,7 +287,7 @@ class MainActivity : FragmentActivity() {
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                suppressNextBackgroundLock = true
+                armSuppressBackgroundLock()
                 testNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 return
             }
@@ -292,7 +302,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun shareCleanUrl(cleanUrl: String) {
-        suppressNextBackgroundLock = true
+        armSuppressBackgroundLock()
         runCatching {
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -300,21 +310,36 @@ class MainActivity : FragmentActivity() {
             }
             startActivity(Intent.createChooser(sendIntent, getString(R.string.menu_share_url)))
         }.onFailure {
-            suppressNextBackgroundLock = false
+            clearSuppressBackgroundLock()
             viewModel.notifyMessage(getString(R.string.msg_external_link_failed))
         }
     }
 
     private fun launchExternalLinkSafely(url: String) {
-        suppressNextBackgroundLock = true
+        armSuppressBackgroundLock()
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(intent)
         }.onFailure {
-            suppressNextBackgroundLock = false
+            clearSuppressBackgroundLock()
             viewModel.notifyMessage(getString(R.string.msg_external_link_failed))
+        }
+    }
+
+    private fun openDeviceSecuritySettings() {
+        armSuppressBackgroundLock()
+        val opened = runCatching {
+            startActivity(Intent(DevicePolicyManager.ACTION_SET_NEW_PASSWORD))
+        }.isSuccess || runCatching {
+            startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+        }.isSuccess || runCatching {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }.isSuccess
+        if (!opened) {
+            clearSuppressBackgroundLock()
+            viewModel.notifyMessage(getString(R.string.lock_open_settings_failed))
         }
     }
 
@@ -335,7 +360,7 @@ class MainActivity : FragmentActivity() {
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                suppressNextBackgroundLock = true
+                armSuppressBackgroundLock()
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 return
             }
@@ -383,6 +408,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun triggerBiometricUnlock() {
+        val status = AppLockHelper.checkStatus(this)
+        if (status != com.example.security.DeviceAuthStatus.AVAILABLE) {
+            viewModel.refreshAuthStatus()
+            viewModel.notifyMessage(getString(R.string.msg_lock_cannot_enable))
+            return
+        }
         if (promptActive) return
         promptActive = true
         AppLockHelper.authenticate(
@@ -435,11 +466,11 @@ class MainActivity : FragmentActivity() {
         }
 
         return runCatching {
-            suppressNextBackgroundLock = true
+            armSuppressBackgroundLock()
             fileChooserLauncher.launch(chooserIntent)
             true
         }.getOrElse {
-            suppressNextBackgroundLock = false
+            clearSuppressBackgroundLock()
             pendingFileCallback?.onReceiveValue(null)
             pendingFileCallback = null
             viewModel.notifyMessage(getString(R.string.msg_upload_failed))
@@ -463,6 +494,10 @@ class MainActivity : FragmentActivity() {
         }
 
         return data.data?.let { arrayOf(it) }
+    }
+
+    companion object {
+        private const val SUPPRESS_LOCK_TTL_MS = 60_000L
     }
 }
 
@@ -547,13 +582,27 @@ private fun SessionSwitcherRoot(
     }
 
     LaunchedEffect(Unit) {
-        viewModel.snackbarEvents.collect { message ->
-            snackbarHostState.showSnackbar(message)
+        viewModel.snackbarEvents.collect { event ->
+            val result = snackbarHostState.showSnackbar(
+                message = event.message,
+                actionLabel = event.actionLabel,
+                duration = if (event.actionLabel != null) {
+                    androidx.compose.material3.SnackbarDuration.Long
+                } else {
+                    androidx.compose.material3.SnackbarDuration.Short
+                },
+            )
+            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                event.onAction?.invoke()
+            }
         }
     }
 
-    LaunchedEffect(uiState.securityState.isLocked, uiState.securityState.isAuthLoaded) {
-        if (uiState.securityState.isAuthLoaded && uiState.securityState.isLocked) {
+    LaunchedEffect(uiState.securityState.isLocked, uiState.securityState.isAuthLoaded, uiState.securityState.authStatus) {
+        if (uiState.securityState.isAuthLoaded &&
+            uiState.securityState.isLocked &&
+            uiState.securityState.authStatus == com.example.security.DeviceAuthStatus.AVAILABLE
+        ) {
             onRequestUnlock()
         }
     }
@@ -593,11 +642,20 @@ private fun SessionSwitcherRoot(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(NeuBase),
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                color = NeuAccent,
+                            )
+                        }
                     }
 
                     uiState.securityState.isLocked -> {
-                        LockScreenOverlay(onUnlockClick = onRequestUnlock)
+                        LockScreenOverlay(
+                            authStatus = uiState.securityState.authStatus,
+                            onUnlockClick = onRequestUnlock,
+                            onOpenDeviceSettings = onOpenDeviceSettings,
+                        )
                     }
 
                     else -> {
