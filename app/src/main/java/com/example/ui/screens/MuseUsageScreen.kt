@@ -301,6 +301,19 @@ private fun MuseAccountSummaryCard(
                         modifier = Modifier.size(14.dp),
                     )
                 }
+                if (checkFailed) {
+                    Text(
+                        text = stringResource(R.string.muse_check_failed_badge),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = NeuWarning,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(NeuWarning.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("muse_check_failed_${account.id}"),
+                    )
+                }
             }
 
             IconButton(

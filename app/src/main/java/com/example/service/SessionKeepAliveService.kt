@@ -98,6 +98,17 @@ class SessionKeepAliveService : Service() {
 
     override fun onDestroy() {
         _isRunning.value = false
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        }
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        }
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -192,15 +203,14 @@ class SessionKeepAliveService : Service() {
         }
 
         fun stop(context: Context) {
-            if (!_isRunning.value) return
-            val intent = Intent(context, SessionKeepAliveService::class.java).apply {
-                action = ACTION_STOP
-                putExtra(EXTRA_PERSIST_OFF, false)
+            _isRunning.value = false
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, SessionKeepAliveService::class.java)
+            runCatching {
+                appCtx.stopService(intent)
             }
             runCatching {
-                context.startService(intent)
-            }.onFailure {
-                _isRunning.value = false
+                appCtx.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
             }
         }
     }

@@ -46,6 +46,10 @@ class AppPreferences(private val context: Context) {
         prefs[KEY_THIRD_PARTY_COOKIES] ?: true
     }
 
+    val starterAppsSeeded: Flow<Boolean> = context.sessionPrefsDataStore.data.map { prefs ->
+        prefs[KEY_STARTER_APPS_SEEDED] ?: false
+    }
+
     suspend fun setAppLockEnabled(enabled: Boolean) {
         context.sessionPrefsDataStore.edit { prefs ->
             prefs[KEY_APP_LOCK_ENABLED] = enabled
@@ -80,6 +84,12 @@ class AppPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setStarterAppsSeeded(seeded: Boolean) {
+        context.sessionPrefsDataStore.edit { prefs ->
+            prefs[KEY_STARTER_APPS_SEEDED] = seeded
+        }
+    }
+
     companion object {
         private val KEY_APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
         private val KEY_KEEP_ALIVE_ENABLED = booleanPreferencesKey("keep_alive_enabled")
@@ -87,5 +97,6 @@ class AppPreferences(private val context: Context) {
         private val KEY_FLAG_SECURE_CONFIGURED = booleanPreferencesKey("flag_secure_configured")
         private val KEY_WEB_DARK_MODE = booleanPreferencesKey("web_dark_mode_enabled")
         private val KEY_THIRD_PARTY_COOKIES = booleanPreferencesKey("third_party_cookies_enabled")
+        private val KEY_STARTER_APPS_SEEDED = booleanPreferencesKey("starter_apps_seeded")
     }
 }

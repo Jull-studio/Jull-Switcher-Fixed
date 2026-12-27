@@ -99,6 +99,7 @@ data class SessionRuntimeState(
     val isServiceRunning: Boolean = false,
     val activeShareBanner: ActiveShareBanner? = null,
     val museGuideState: MuseGuideState? = null,
+    val failedUsageCheckAccountIds: Set<Long> = emptySet(),
 )
 
 data class MainUiState(
@@ -158,6 +159,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     private val _keepAliveEnabled = MutableStateFlow(false)
     private val _activeShareBanner = MutableStateFlow<ActiveShareBanner?>(null)
     private val _museGuideState = MutableStateFlow<MuseGuideState?>(null)
+    private val _failedUsageCheckIds = MutableStateFlow<Set<Long>>(emptySet())
+    private var isSavingApp = false
+    private var isSavingAccount = false
 
     private data class StagedUpload(
         val accountId: Long,
@@ -182,8 +186,8 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         combine(_hibernatedIds, _keepAliveEnabled, SessionKeepAliveService.isRunning) { hib, keep, running ->
             Triple(hib, keep, running)
         },
-        combine(_activeShareBanner, _museGuideState) { banner, guide ->
-            banner to guide
+        combine(_activeShareBanner, _museGuideState, _failedUsageCheckIds) { banner, guide, failedIds ->
+            Triple(banner, guide, failedIds)
         },
     ) { dualState, svcState, extra ->
         SessionRuntimeState(
@@ -195,6 +199,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             isServiceRunning = svcState.third,
             activeShareBanner = extra.first,
             museGuideState = extra.second,
+            failedUsageCheckAccountIds = extra.third,
         )
     }
 
@@ -516,13 +521,53 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         return Triple(AccountBackupManager.exportToJson(groups), groups.size, totalAccounts)
     }
 
+    fun importBackupFromUri(contentResolver: android.content.ContentResolver, uri: Uri) {
+        viewModelScope.launch {
+            val rawResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        val buffer = ByteArray(8192)
+                        val out = java.io.ByteArrayOutputStream()
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_BACKUP_BYTES) {
+                                return@use null
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    } ?: error("Input stream null")
+                }
+            }
+            rawResult.onFailure {
+                emitMessage(app.getString(R.string.msg_backup_import_failed))
+                return@launch
+            }
+            val content = rawResult.getOrNull()
+            if (content == null) {
+                emitMessage(app.getString(R.string.msg_backup_too_large))
+                return@launch
+            }
+            importBackupJson(content)
+        }
+    }
+
     fun importBackupJson(rawJson: String) {
-        val doc = AccountBackupManager.parseFromJson(rawJson)
-        if (doc == null) {
-            emitMessage(app.getString(R.string.msg_backup_import_invalid))
+        if (rawJson.toByteArray(Charsets.UTF_8).size > MAX_BACKUP_BYTES) {
+            emitMessage(app.getString(R.string.msg_backup_too_large))
             return
         }
         viewModelScope.launch {
+            val doc = withContext(Dispatchers.Default) {
+                AccountBackupManager.parseFromJson(rawJson)
+            }
+            if (doc == null) {
+                emitMessage(app.getString(R.string.msg_backup_import_invalid))
+                return@launch
+            }
             val summary = repository.importBackup(doc)
             val msg = if (summary.skippedCount > 0) {
                 app.getString(
@@ -582,15 +627,21 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveApp(existing: WebAppEntity?, name: String, normalizedUrl: String) {
+        if (isSavingApp) return
+        isSavingApp = true
         viewModelScope.launch {
-            if (existing == null) {
-                repository.addApp(name, normalizedUrl)
-                emitMessage(app.getString(R.string.msg_app_added, name.trim()))
-            } else {
-                repository.updateApp(existing, name, normalizedUrl)
-                emitMessage(app.getString(R.string.msg_app_updated, name.trim()))
+            try {
+                if (existing == null) {
+                    repository.addApp(name, normalizedUrl)
+                    emitMessage(app.getString(R.string.msg_app_added, name.trim()))
+                } else {
+                    repository.updateApp(existing, name, normalizedUrl)
+                    emitMessage(app.getString(R.string.msg_app_updated, name.trim()))
+                }
+                _dialogState.value = AppDialogState.None
+            } finally {
+                isSavingApp = false
             }
-            _dialogState.value = AppDialogState.None
         }
     }
 
@@ -601,29 +652,35 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         label: String,
         colorHex: String,
     ) {
+        if (isSavingAccount) return
+        isSavingAccount = true
         viewModelScope.launch {
-            if (existing == null) {
-                val created = repository.addAccount(
-                    appId = appId,
-                    displayName = displayName,
-                    label = label,
-                    colorHex = colorHex,
-                )
-                _hibernatedIds.value = _hibernatedIds.value - created.id
-                _activeAccountId.value = created.id
-                _selectedTab.value = DockTab.SESSIONS
-                repository.touchAccountOpened(created.id)
-                emitMessage(app.getString(R.string.msg_account_added, created.displayName))
-            } else {
-                repository.updateAccountDetails(
-                    account = existing,
-                    newName = displayName,
-                    newLabel = label,
-                    newColorHex = colorHex,
-                )
-                emitMessage(app.getString(R.string.msg_account_updated, displayName.trim()))
+            try {
+                if (existing == null) {
+                    val created = repository.addAccount(
+                        appId = appId,
+                        displayName = displayName,
+                        label = label,
+                        colorHex = colorHex,
+                    )
+                    _hibernatedIds.value = _hibernatedIds.value - created.id
+                    _activeAccountId.value = created.id
+                    _selectedTab.value = DockTab.SESSIONS
+                    repository.touchAccountOpened(created.id)
+                    emitMessage(app.getString(R.string.msg_account_added, created.displayName))
+                } else {
+                    repository.updateAccountDetails(
+                        account = existing,
+                        newName = displayName,
+                        newLabel = label,
+                        newColorHex = colorHex,
+                    )
+                    emitMessage(app.getString(R.string.msg_account_updated, displayName.trim()))
+                }
+                _dialogState.value = AppDialogState.None
+            } finally {
+                isSavingAccount = false
             }
-            _dialogState.value = AppDialogState.None
         }
     }
 
@@ -800,10 +857,24 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     fun readMuseUsageNow(item: AccountSessionItem) {
         webViewManager.readMusePageText(item.account.id) { isMuseDomain, rawText ->
             if (!isMuseDomain) {
+                _failedUsageCheckIds.value = _failedUsageCheckIds.value + item.account.id
                 emitMessage(app.getString(R.string.muse_msg_wrong_domain))
                 return@readMusePageText
             }
             val parsed = MuseUsageParser.parsePanelText(rawText)
+            val nothingRead = parsed.usedPercent == null &&
+                parsed.resetText == null &&
+                parsed.remainingTokens == null
+
+            _museGuideState.value = null
+            if (nothingRead) {
+                // Keep old usage data and reminder intact; mark account as failed check.
+                _failedUsageCheckIds.value = _failedUsageCheckIds.value + item.account.id
+                emitMessage(app.getString(R.string.muse_msg_read_empty))
+                return@readMusePageText
+            }
+
+            _failedUsageCheckIds.value = _failedUsageCheckIds.value - item.account.id
             val reminderScheduled = if (parsed.resetEpochMs != null) {
                 MuseResetReminderWorker.schedule(
                     context = app,
@@ -816,7 +887,6 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 false
             }
 
-            _museGuideState.value = null
             viewModelScope.launch {
                 repository.updateAccountUsage(
                     accountId = item.account.id,
@@ -827,19 +897,12 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                     checkedAtMs = parsed.checkedAtMs,
                     reminderScheduled = reminderScheduled,
                 )
-                val nothingRead = parsed.usedPercent == null &&
-                    parsed.resetText == null &&
-                    parsed.remainingTokens == null
-                if (nothingRead) {
-                    emitMessage(app.getString(R.string.muse_msg_read_empty))
-                } else {
-                    val summary = parsed.usedPercent?.let {
-                        app.getString(R.string.muse_used_format, it)
-                    } ?: app.getString(R.string.muse_unreadable)
-                    emitMessage(app.getString(R.string.muse_msg_read_ok, item.account.displayName, summary))
-                    if (reminderScheduled) {
-                        emitMessage(app.getString(R.string.muse_msg_reminder_set, item.account.displayName))
-                    }
+                val summary = parsed.usedPercent?.let {
+                    app.getString(R.string.muse_used_format, it)
+                } ?: app.getString(R.string.muse_unreadable)
+                emitMessage(app.getString(R.string.muse_msg_read_ok, item.account.displayName, summary))
+                if (reminderScheduled) {
+                    emitMessage(app.getString(R.string.muse_msg_reminder_set, item.account.displayName))
                 }
             }
         }
