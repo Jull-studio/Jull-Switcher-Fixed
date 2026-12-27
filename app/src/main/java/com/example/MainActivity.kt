@@ -588,8 +588,19 @@ private fun SessionSwitcherRoot(
     }
 
     LaunchedEffect(Unit) {
-        viewModel.snackbarEvents.collect { message ->
-            snackbarHostState.showSnackbar(message)
+        viewModel.snackbarEvents.collect { event ->
+            val result = snackbarHostState.showSnackbar(
+                message = event.message,
+                actionLabel = event.actionLabel,
+                duration = if (event.actionLabel != null) {
+                    androidx.compose.material3.SnackbarDuration.Long
+                } else {
+                    androidx.compose.material3.SnackbarDuration.Short
+                },
+            )
+            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                event.onAction?.invoke()
+            }
         }
     }
 
