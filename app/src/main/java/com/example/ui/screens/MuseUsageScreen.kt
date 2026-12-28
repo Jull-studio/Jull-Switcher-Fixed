@@ -225,6 +225,7 @@ fun MuseUsageScreen(
                 MuseAccountSummaryCard(
                     item = item,
                     isCheckingAll = isCheckingAll,
+                    checkFailed = item.account.id in uiState.runtimeState.failedUsageCheckAccountIds,
                     onCheckUsage = { onCheckUsage(item) },
                     onOpen = { onOpenAccount(item.account.id) },
                 )
@@ -237,6 +238,7 @@ fun MuseUsageScreen(
 private fun MuseAccountSummaryCard(
     item: AccountSessionItem,
     isCheckingAll: Boolean,
+    checkFailed: Boolean,
     onCheckUsage: () -> Unit,
     onOpen: () -> Unit,
 ) {

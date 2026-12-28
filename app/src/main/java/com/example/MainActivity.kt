@@ -1,6 +1,9 @@
 package com.example
 
 import android.Manifest
+import android.app.admin.DevicePolicyManager
+import android.provider.Settings
+import android.os.SystemClock
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -133,16 +136,7 @@ class MainActivity : FragmentActivity() {
     ) { uri ->
         clearSuppressBackgroundLock()
         if (uri == null) return@registerForActivityResult
-        val (json, appCount, accountCount) = viewModel.buildBackupExportJson()
-        runCatching {
-            contentResolver.openOutputStream(uri)?.use { stream ->
-                stream.write(json.toByteArray(Charsets.UTF_8))
-                stream.flush()
-            } ?: error("Output stream null")
-            viewModel.notifyMessage(getString(R.string.msg_backup_exported, appCount, accountCount))
-        }.onFailure {
-            viewModel.notifyMessage(getString(R.string.msg_backup_export_failed))
-        }
+        viewModel.exportBackupToUri(contentResolver, uri)
     }
 
     private val importBackupLauncher = registerForActivityResult(
@@ -513,6 +507,7 @@ private fun SessionSwitcherRoot(
     onShareCleanUrl: (String) -> Unit,
     onOpenExternalLink: (String) -> Unit,
     onApplyFlagSecure: (Boolean) -> Unit,
+    onOpenDeviceSettings: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val fullscreenView by viewModel.customFullscreenView.collectAsStateWithLifecycle()
@@ -559,6 +554,10 @@ private fun SessionSwitcherRoot(
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
     LaunchedEffect(uiState.selectedTab, uiState.activeSession?.account?.id, uiState.securityState.isLocked) {
+        if (uiState.securityState.isLocked) {
+            // Defense in depth: never leave a fullscreen video surface above the lock screen.
+            viewModel.exitFullscreen()
+        }
         if (uiState.selectedTab != DockTab.SESSIONS || uiState.activeSession == null || uiState.securityState.isLocked) {
             isSessionFullscreen = false
         }
@@ -607,7 +606,7 @@ private fun SessionSwitcherRoot(
         }
     }
 
-    BackHandler(enabled = fullscreenView != null) {
+    BackHandler(enabled = fullscreenView != null && !uiState.securityState.isLocked) {
         viewModel.exitFullscreen()
     }
 
@@ -775,7 +774,7 @@ private fun SessionSwitcherRoot(
     }
 
     val activeFullscreenView = fullscreenView
-    if (activeFullscreenView != null) {
+    if (activeFullscreenView != null && !uiState.securityState.isLocked) {
         Box(
             modifier = Modifier
                 .fillMaxSize()

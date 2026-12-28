@@ -25,6 +25,24 @@ class UrlValidatorTest {
     }
 
     @Test
+    fun normalizeAndValidate_rejectsEmbeddedCredentialsAndIpLiterals() {
+        assertNull(UrlValidator.normalizeAndValidate("https://user:pass@example.com/path"))
+        assertNull(UrlValidator.normalizeAndValidate("https://user@example.com"))
+        assertNull(UrlValidator.normalizeAndValidate("user:pass@example.com"))
+        assertNull(UrlValidator.normalizeAndValidate("https://127.0.0.1/admin"))
+        assertNull(UrlValidator.normalizeAndValidate("https://192.168.1.1"))
+        assertNull(UrlValidator.normalizeAndValidate("https://10.0.0.5"))
+        assertNull(UrlValidator.normalizeAndValidate("https://[::1]/"))
+        assertNull(UrlValidator.normalizeAndValidate("https://2130706433"))
+        assertNull(UrlValidator.normalizeAndValidate("https://0x7f.1"))
+        assertNull(UrlValidator.normalizeAndValidate("https://example.com:99999"))
+        assertEquals(
+            "https://example.com:8443/path",
+            UrlValidator.normalizeAndValidate("https://example.com:8443/path"),
+        )
+    }
+
+    @Test
     fun extractFirstHttpsUrl_extractsFromSentenceAndTrimsPunctuation() {
         assertEquals(
             "https://muse.ai/login?code=abc123",
@@ -68,6 +86,19 @@ class UrlValidatorTest {
 
         assertFalse(UrlValidator.isLikelyLoginUrl("https://muse.ai/settings/general"))
         assertFalse(UrlValidator.isLikelyLoginUrl("https://claude.ai/chats?filter=recent"))
+    }
+
+    @Test
+    fun isLikelyLoginUrl_matchesWholeSegmentsNotSubstrings() {
+        assertFalse(UrlValidator.isLikelyLoginUrl("https://example.com/author/profile"))
+        assertFalse(UrlValidator.isLikelyLoginUrl("https://example.com/authors"))
+        assertTrue(UrlValidator.isLikelyLoginUrl("https://accounts.example.com/oauth2/authorize"))
+        assertTrue(UrlValidator.isLikelyLoginUrl("https://accounts.example.com/signin-google"))
+        assertTrue(UrlValidator.isLikelyLoginUrl("https://example.com/login.php"))
+        assertTrue(UrlValidator.isLikelyLoginUrl("https://example.com/sign_in"))
+        assertTrue(UrlValidator.isLikelyLoginUrl("https://example.com/session/new"))
+        assertTrue(UrlValidator.isLikelyLoginUrl("https://example.com/callback?%61ccess_token=abc"))
+        assertFalse(UrlValidator.isLikelyLoginUrl("https://example.com/docs?topic=token"))
     }
 
     @Test

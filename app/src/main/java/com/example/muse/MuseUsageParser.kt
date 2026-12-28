@@ -132,7 +132,8 @@ object MuseUsageParser {
     private fun parsePercentValue(raw: String): Int? {
         val value = raw.replace(',', '.').toDoubleOrNull() ?: return null
         if (value !in 0.0..100.0) return null
-        return kotlin.math.round(value).toInt().coerceIn(0, 100)
+        // Round half up (42.5 -> 43); kotlin.math.round uses ties-to-even and would give 42.
+        return (value + 0.5).toInt().coerceIn(0, 100)
     }
 
     private fun parseRemainingTokens(text: String): String? {

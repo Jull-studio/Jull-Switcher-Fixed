@@ -42,7 +42,9 @@ import com.example.muse.MuseUsageParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -253,18 +255,14 @@ class WebViewSessionManager(private val appContext: Context) {
             return WebViewAcquireResult(webView = existing.webView, evictedAccountId = null)
         }
 
-        var evictedId: Long? = null
-        if (pool.size >= MAX_ACTIVE_WEBVIEWS) {
-            val evictCandidate = pool.entries.firstOrNull { !protectedAccountIds.contains(it.key) }
-                ?: pool.entries.firstOrNull()
-            if (evictCandidate != null) {
-                evictedId = evictCandidate.key
-                if (activePopup?.accountId == evictedId) closePopup()
-                if (_snapshot.value.findState?.accountId == evictedId) clearFind(evictedId)
-                if (fullscreenAccountId == evictedId) exitFullscreen()
-                destroyWebViewInstance(evictCandidate.value.webView)
-                pool.remove(evictedId)
-            }
+        // Never evict a protected (currently visible) account. If every pooled account is
+        // protected, fail gracefully and keep the existing sessions alive.
+        val needsEviction = pool.size >= MAX_ACTIVE_WEBVIEWS
+        val evictCandidate = if (needsEviction) {
+            pool.entries.firstOrNull { !protectedAccountIds.contains(it.key) }
+                ?: return WebViewAcquireResult(webView = null, evictedAccountId = null)
+        } else {
+            null
         }
 
         val wrapper = MutableContextWrapper(activityContext ?: appContext)
@@ -274,7 +272,18 @@ class WebViewSessionManager(private val appContext: Context) {
             profileName = profileName,
             initialUrl = initialUrl,
             desktopMode = desktopMode,
-        ) ?: return WebViewAcquireResult(webView = null, evictedAccountId = evictedId)
+        ) ?: return WebViewAcquireResult(webView = null, evictedAccountId = null)
+
+        // Only tear down the evicted WebView after the replacement was created successfully.
+        val evictedId = evictCandidate?.key
+        if (evictCandidate != null && evictedId != null) {
+            if (activePopup?.accountId == evictedId) closePopup()
+            if (_snapshot.value.findState?.accountId == evictedId) clearFind(evictedId)
+            if (fullscreenAccountId == evictedId) exitFullscreen()
+            destroyWebViewInstance(evictCandidate.value.webView)
+            pool.remove(evictedId)
+            removePageState(evictedId)
+        }
 
         pool[accountId] = ManagedWebView(
             accountId = accountId,
@@ -436,7 +445,7 @@ class WebViewSessionManager(private val appContext: Context) {
         url: String,
         protectedAccountIds: Set<Long> = emptySet(),
         desktopMode: Boolean = false,
-    ) {
+    ): Boolean {
         val managed = pool[accountId]
         if (managed != null) {
             updatePageState(accountId) {
@@ -449,9 +458,9 @@ class WebViewSessionManager(private val appContext: Context) {
                 )
             }
             managed.webView.loadUrl(url)
-        } else {
-            getOrCreateWebView(accountId, profileName, url, protectedAccountIds, desktopMode)
+            return true
         }
+        return getOrCreateWebView(accountId, profileName, url, protectedAccountIds, desktopMode).webView != null
     }
 
     /**
@@ -575,21 +584,7 @@ class WebViewSessionManager(private val appContext: Context) {
             return ProfileCleanupResult.UNSUPPORTED
         }
 
-        // First wipe cookies & storage inside the target profile only.
-        runCatching {
-            val profile = ProfileStore.getInstance().getOrCreateProfile(profileName)
-            suspendCancellableCoroutine<Unit> { continuation ->
-                profile.cookieManager.removeAllCookies {
-                    profile.cookieManager.flush()
-                    if (continuation.isActive) continuation.resume(Unit)
-                }
-            }
-            profile.webStorage.deleteAllData()
-        }.onFailure { err ->
-            Log.w(TAG, "Gagal membersihkan cookie/storage profil $profileName", err)
-        }
-
-        // Clear and destroy any active WebView referencing this profile.
+        // Destroy the active WebView first (UI thread) so the profile is no longer in use.
         pool.remove(accountId)?.let { managed ->
             runCatching {
                 managed.webView.stopLoading()
@@ -599,22 +594,45 @@ class WebViewSessionManager(private val appContext: Context) {
             }
             destroyWebViewInstance(managed.webView)
         }
-
-        val deleted = runCatching {
-            ProfileStore.getInstance().deleteProfile(profileName)
-        }.onFailure { err ->
-            Log.w(TAG, "deleteProfile gagal untuk $profileName", err)
-        }.getOrDefault(false)
-
         removePageState(accountId)
         publishActiveIds()
+
+        // Wipe cookies & storage inside the target profile only. The cookie callback must run on
+        // the main looper; the potentially blocking storage/profile work runs on Dispatchers.IO.
+        val dataCleared = runCatching {
+            val profile = ProfileStore.getInstance().getOrCreateProfile(profileName)
+            suspendCancellableCoroutine<Unit> { continuation ->
+                profile.cookieManager.removeAllCookies {
+                    profile.cookieManager.flush()
+                    if (continuation.isActive) continuation.resume(Unit)
+                }
+            }
+            withContext(Dispatchers.IO) {
+                profile.webStorage.deleteAllData()
+            }
+            true
+        }.onFailure { err ->
+            Log.w(TAG, "Gagal membersihkan cookie/storage profil $profileName", err)
+        }.getOrDefault(false)
+
+        val deleted = withContext(Dispatchers.IO) {
+            runCatching {
+                ProfileStore.getInstance().deleteProfile(profileName)
+            }.onFailure { err ->
+                Log.w(TAG, "deleteProfile gagal untuk $profileName", err)
+            }.getOrDefault(false)
+        }
+        if (!deleted) {
+            // Do not silently log the user out with the old cookies still intact.
+            return ProfileCleanupResult.FAILED
+        }
 
         if (reloadAfterUrl != null) {
             // Re-open fresh isolated profile on the app login page after logout.
             getOrCreateWebView(accountId, profileName, reloadAfterUrl, protectedAccountIds, desktopMode)
         }
 
-        return if (deleted) ProfileCleanupResult.FULLY_DELETED else ProfileCleanupResult.DATA_CLEARED_ONLY
+        return if (dataCleared) ProfileCleanupResult.FULLY_DELETED else ProfileCleanupResult.DATA_CLEARED_ONLY
     }
 
     fun pauseAllWebViews() {
@@ -781,7 +799,6 @@ class WebViewSessionManager(private val appContext: Context) {
             attachDownloadListener(
                 webView = webView,
                 accountId = accountId,
-                profileName = profileName,
                 fromPopup = false,
             )
 
@@ -1000,7 +1017,6 @@ class WebViewSessionManager(private val appContext: Context) {
             attachDownloadListener(
                 webView = popupWebView,
                 accountId = accountId,
-                profileName = profileName,
                 fromPopup = true,
             )
 
@@ -1149,10 +1165,9 @@ class WebViewSessionManager(private val appContext: Context) {
     private fun attachDownloadListener(
         webView: WebView,
         accountId: Long,
-        profileName: String,
         fromPopup: Boolean,
     ) {
-        // Route HTTPS downloads via DownloadManager using ONLY this profile's cookies,
+        // Route HTTPS downloads via DownloadManager without forwarding session cookies,
         // and route same-origin blob: downloads securely for the active account.
         webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
             if (isAccountActive?.invoke(accountId) != true) {
@@ -1166,7 +1181,6 @@ class WebViewSessionManager(private val appContext: Context) {
                         userAgent = userAgent,
                         contentDisposition = contentDisposition,
                         mimetype = mimetype,
-                        profileName = profileName,
                     )
                 }
                 safeUrl.startsWith("blob:", ignoreCase = true) -> {
@@ -1197,13 +1211,12 @@ class WebViewSessionManager(private val appContext: Context) {
         userAgent: String?,
         contentDisposition: String?,
         mimetype: String?,
-        profileName: String,
     ) {
         if (needsLegacyStoragePermission()) {
             val requester = onStoragePermissionNeeded
             if (requester != null) {
                 requester.invoke {
-                    startHttpsDownload(safeUrl, userAgent, contentDisposition, mimetype, profileName)
+                    startHttpsDownload(safeUrl, userAgent, contentDisposition, mimetype)
                 }
             } else {
                 onDownloadEvent?.invoke(DownloadEvent.Failed(sanitizeFileName(URLUtil.guessFileName(safeUrl, contentDisposition, mimetype))))
@@ -1217,12 +1230,9 @@ class WebViewSessionManager(private val appContext: Context) {
                 if (!mimetype.isNullOrBlank()) {
                     setMimeType(mimetype)
                 }
-                val isolatedCookie = runCatching {
-                    ProfileStore.getInstance().getOrCreateProfile(profileName).cookieManager.getCookie(safeUrl)
-                }.getOrNull()
-                if (!isolatedCookie.isNullOrBlank()) {
-                    addRequestHeader("Cookie", isolatedCookie)
-                }
+                // SECURITY: never attach profile cookies to a DownloadManager request. The system
+                // downloader follows redirects and may forward custom headers to another host.
+                // Authenticated downloads should go through the page's blob/fetch flow instead.
                 if (!userAgent.isNullOrBlank()) {
                     addRequestHeader("User-Agent", userAgent)
                 }
@@ -1404,10 +1414,16 @@ class WebViewSessionManager(private val appContext: Context) {
         @JavascriptInterface
         fun save(token: String?, base64Data: String?, blobMime: String?, suggestedName: String?) {
             if (token.isNullOrBlank() || base64Data.isNullOrBlank()) return
-            val pending = pendingBlobTokens.remove(token) ?: return
+            val pending = pendingBlobTokens[token] ?: return
             val expired = System.currentTimeMillis() - pending.createdAtMs > BLOB_TOKEN_TTL_MS
-            if (expired || pending.accountId != accountId || pending.fromPopup != fromPopup) return
+            if (expired) {
+                pendingBlobTokens.remove(token, pending)
+                return
+            }
+            if (pending.accountId != accountId || pending.fromPopup != fromPopup) return
             if (isAccountActive?.invoke(accountId) != true) return
+            pendingBlobTokens.remove(token, pending)
+
             if (base64Data.length > MAX_BLOB_BASE64_LENGTH) {
                 onDownloadEvent?.invoke(DownloadEvent.BlobTooLarge)
                 return
@@ -1423,11 +1439,19 @@ class WebViewSessionManager(private val appContext: Context) {
                 return
             }
 
-            val resolvedMime = blobMime?.trim()?.takeIf { it.isNotEmpty() && it.contains('/') }
-                ?: pending.expectedMimeType
-                ?: "application/octet-stream"
-            val candidateName = suggestedName?.trim()?.takeIf { it.isNotEmpty() } ?: pending.expectedFileName
-            val finalFileName = sanitizeFileName(ensureExtension(candidateName, resolvedMime))
+            // Never trust the page-supplied filename or MIME blindly: keep the server-derived
+            // filename and only accept a well-formed, non-active MIME type.
+            val pendingMimeSafe = sanitizeDownloadMime(pending.expectedMimeType)
+            val blobMimeSafe = sanitizeDownloadMime(blobMime)
+            val resolvedMime = pendingMimeSafe ?: blobMimeSafe ?: "application/octet-stream"
+            val mimeRejected = (pending.expectedMimeType?.isNotBlank() == true && pendingMimeSafe == null) ||
+                (blobMime?.isNotBlank() == true && blobMimeSafe == null)
+            val baseName = sanitizeFileName(ensureExtension(pending.expectedFileName, resolvedMime))
+            val finalFileName = if (mimeRejected && resolvedMime == "application/octet-stream") {
+                baseName.substringBeforeLast('.', baseName) + ".bin"
+            } else {
+                baseName
+            }
 
             val saved = saveBlobBytesToDownloads(finalFileName, resolvedMime, bytes)
             if (saved) {
@@ -1440,14 +1464,22 @@ class WebViewSessionManager(private val appContext: Context) {
         @JavascriptInterface
         fun onError(token: String?, code: String?) {
             if (token.isNullOrBlank()) return
-            val pending = pendingBlobTokens.remove(token) ?: return
+            val pending = pendingBlobTokens[token] ?: return
             if (pending.accountId != accountId || pending.fromPopup != fromPopup) return
+            pendingBlobTokens.remove(token, pending)
             if (code == "TOO_LARGE") {
                 onDownloadEvent?.invoke(DownloadEvent.BlobTooLarge)
             } else {
                 onDownloadEvent?.invoke(DownloadEvent.Failed(pending.expectedFileName))
             }
         }
+    }
+
+    private fun sanitizeDownloadMime(raw: String?): String? {
+        val mime = raw?.substringBefore(';')?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        if (!DOWNLOAD_MIME_REGEX.matches(mime)) return null
+        if (mime in BLOCKED_DOWNLOAD_MIMES) return null
+        return mime
     }
 
     private fun purgeExpiredBlobTokens() {
@@ -1543,6 +1575,24 @@ class WebViewSessionManager(private val appContext: Context) {
         private const val MAX_BLOB_BYTES = 25 * 1024 * 1024 // 25 MB
         private const val MAX_BLOB_BASE64_LENGTH = 36 * 1024 * 1024
         private const val BLOB_TOKEN_TTL_MS = 30_000L
+        private val DOWNLOAD_MIME_REGEX = Regex("^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*$")
+        private val BLOCKED_DOWNLOAD_MIMES = setOf(
+            "text/html",
+            "application/xhtml+xml",
+            "image/svg+xml",
+            "text/xml",
+            "application/xml",
+            "text/javascript",
+            "application/javascript",
+            "application/ecmascript",
+            "text/ecmascript",
+            "application/x-msdownload",
+            "application/x-msdos-program",
+            "application/x-executable",
+            "application/x-sh",
+            "application/java-archive",
+            "application/vnd.android.package-archive",
+        )
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 

@@ -21,6 +21,7 @@ import com.example.data.SharedFileCache
 import com.example.data.UrlValidator
 import com.example.data.WebAppEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import com.example.muse.MuseResetReminderWorker
 import com.example.muse.MuseUsageParser
@@ -33,6 +34,7 @@ import com.example.webview.ProfileCleanupResult
 import com.example.webview.SessionPoolSnapshot
 import com.example.webview.WebViewErrorKind
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -40,6 +42,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -67,6 +71,12 @@ data class ActiveShareBanner(
     val accountId: Long,
     val text: String? = null,
     val fileUris: List<Uri> = emptyList(),
+)
+
+data class SnackbarMessage(
+    val message: String,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null,
 )
 
 sealed interface AppDialogState {
@@ -162,6 +172,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     private val _failedUsageCheckIds = MutableStateFlow<Set<Long>>(emptySet())
     private var isSavingApp = false
     private var isSavingAccount = false
+    private var keepAliveToggleJob: Job? = null
+    private var museCheckGeneration: Long = 0L
+    private var museCheckJob: Job? = null
 
     private data class StagedUpload(
         val accountId: Long,
@@ -293,11 +306,14 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
         // Keep ongoing foreground notification updated whenever active WebView count changes.
         viewModelScope.launch {
-            webViewManager.snapshot.collect { snapshot ->
-                if (_keepAliveEnabled.value && SessionKeepAliveService.isRunning.value) {
-                    SessionKeepAliveService.startOrUpdate(app, snapshot.activeAccountIds.size)
+            webViewManager.snapshot
+                .map { it.activeAccountIds.size }
+                .distinctUntilChanged()
+                .collect { activeCount ->
+                    if (_keepAliveEnabled.value && SessionKeepAliveService.isRunning.value) {
+                        SessionKeepAliveService.startOrUpdate(app, activeCount)
+                    }
                 }
-            }
         }
 
         // Keep privacy toggles synced with DataStore and live WebViews.
@@ -372,6 +388,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectAccountTab(accountId: Long) {
+        if (_activeAccountId.value != accountId) {
+            invalidateMuseCheck()
+        }
         _activeAccountId.value = accountId
         _selectedTab.value = DockTab.SESSIONS
         viewModelScope.launch {
@@ -413,7 +432,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setKeepAliveEnabled(enabled: Boolean, silent: Boolean = false) {
-        viewModelScope.launch {
+        // Serialize rapid ON/OFF taps: a pending start must never overwrite a newer stop.
+        keepAliveToggleJob?.cancel()
+        keepAliveToggleJob = viewModelScope.launch {
             if (!enabled) {
                 preferences.setKeepAliveEnabled(false)
                 _keepAliveEnabled.value = false
@@ -439,6 +460,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 SessionKeepAliveService.isRunning.first { it }
             } == true
 
+            if (!isActive) return@launch
             if (actuallyRunning) {
                 preferences.setKeepAliveEnabled(true)
                 _keepAliveEnabled.value = true
@@ -515,10 +537,26 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         return current.uris.toTypedArray()
     }
 
-    fun buildBackupExportJson(): Triple<String, Int, Int> {
-        val groups = uiState.value.appsWithAccounts
-        val totalAccounts = groups.sumOf { it.accounts.size }
-        return Triple(AccountBackupManager.exportToJson(groups), groups.size, totalAccounts)
+    fun exportBackupToUri(contentResolver: android.content.ContentResolver, uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val groups = uiState.value.appsWithAccounts
+                    val totalAccounts = groups.sumOf { it.accounts.size }
+                    val json = AccountBackupManager.exportToJson(groups)
+                    contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(json.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    } ?: error("Output stream null")
+                    groups.size to totalAccounts
+                }
+            }
+            result.onSuccess { (appCount, accountCount) ->
+                emitMessage(app.getString(R.string.msg_backup_exported, appCount, accountCount))
+            }.onFailure {
+                emitMessage(app.getString(R.string.msg_backup_export_failed))
+            }
+        }
     }
 
     fun importBackupFromUri(contentResolver: android.content.ContentResolver, uri: Uri) {
@@ -568,7 +606,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 emitMessage(app.getString(R.string.msg_backup_import_invalid))
                 return@launch
             }
-            val summary = repository.importBackup(doc)
+            val summary = withContext(Dispatchers.IO) { repository.importBackup(doc) }
             val msg = if (summary.skippedCount > 0) {
                 app.getString(
                     R.string.msg_backup_imported_skipped,
@@ -696,6 +734,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     fun confirmLogout(item: AccountSessionItem) {
         _dialogState.value = AppDialogState.None
+        if (_museGuideState.value?.accountId == item.account.id) invalidateMuseCheck()
         _hibernatedIds.value = _hibernatedIds.value - item.account.id
         clearStagedShareIfMatches(item.account.id)
         cancelQueuedLastUrlWrite(item.account.id)
@@ -743,6 +782,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     fun confirmDeleteAccount(item: AccountSessionItem) {
         _dialogState.value = AppDialogState.None
+        if (_museGuideState.value?.accountId == item.account.id || _activeAccountId.value == item.account.id) {
+            invalidateMuseCheck()
+        }
         _hibernatedIds.value = _hibernatedIds.value - item.account.id
         clearStagedShareIfMatches(item.account.id)
         cancelQueuedLastUrlWrite(item.account.id)
@@ -811,21 +853,37 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun invalidateMuseCheck() {
+        museCheckGeneration += 1L
+        museCheckJob?.cancel()
+        museCheckJob = null
+    }
+
+    private fun isMuseCheckCurrent(generation: Long, accountId: Long): Boolean {
+        return generation == museCheckGeneration && _activeAccountId.value == accountId
+    }
+
     fun startCheckMuseUsage(item: AccountSessionItem) {
+        invalidateMuseCheck()
+        val generation = museCheckGeneration
         _hibernatedIds.value = _hibernatedIds.value - item.account.id
         _activeAccountId.value = item.account.id
         _selectedTab.value = DockTab.SESSIONS
         _museGuideState.value = MuseGuideState(accountId = item.account.id, isChecking = true, needsManualOpen = false)
 
-        viewModelScope.launch {
+        museCheckJob = viewModelScope.launch {
             // Give the WebView a moment to attach if we just switched from the Muse summary tab.
             delay(500L)
-            attemptMuseUsageStep(item, remainingSteps = 3)
+            if (!isMuseCheckCurrent(generation, item.account.id)) return@launch
+            attemptMuseUsageStep(item, remainingSteps = 3, generation = generation)
         }
     }
 
-    private fun attemptMuseUsageStep(item: AccountSessionItem, remainingSteps: Int) {
+    private fun attemptMuseUsageStep(item: AccountSessionItem, remainingSteps: Int, generation: Long) {
+        if (!isMuseCheckCurrent(generation, item.account.id)) return
         webViewManager.tryNavigateMuseUsage(item.account.id) { isMuseDomain, foundUsageView ->
+            // Ignore late JS callbacks from an older account/check.
+            if (!isMuseCheckCurrent(generation, item.account.id)) return@tryNavigateMuseUsage
             if (!isMuseDomain) {
                 _museGuideState.value = MuseGuideState(
                     accountId = item.account.id,
@@ -835,14 +893,16 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 return@tryNavigateMuseUsage
             }
             if (foundUsageView) {
-                viewModelScope.launch {
+                museCheckJob = viewModelScope.launch {
                     delay(900L)
-                    readMuseUsageNow(item)
+                    if (!isMuseCheckCurrent(generation, item.account.id)) return@launch
+                    readMuseUsageNowInternal(item, generation)
                 }
             } else if (remainingSteps > 1) {
-                viewModelScope.launch {
+                museCheckJob = viewModelScope.launch {
                     delay(850L)
-                    attemptMuseUsageStep(item, remainingSteps - 1)
+                    if (!isMuseCheckCurrent(generation, item.account.id)) return@launch
+                    attemptMuseUsageStep(item, remainingSteps - 1, generation)
                 }
             } else {
                 _museGuideState.value = MuseGuideState(
@@ -855,8 +915,16 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun readMuseUsageNow(item: AccountSessionItem) {
+        readMuseUsageNowInternal(item, museCheckGeneration)
+    }
+
+    private fun readMuseUsageNowInternal(item: AccountSessionItem, generation: Long) {
+        if (!isMuseCheckCurrent(generation, item.account.id)) return
         webViewManager.readMusePageText(item.account.id) { isMuseDomain, rawText ->
+            // A stale callback must not clear the guide or overwrite usage for the account now on screen.
+            if (!isMuseCheckCurrent(generation, item.account.id)) return@readMusePageText
             if (!isMuseDomain) {
+                _museGuideState.value = null
                 _failedUsageCheckIds.value = _failedUsageCheckIds.value + item.account.id
                 emitMessage(app.getString(R.string.muse_msg_wrong_domain))
                 return@readMusePageText
@@ -888,6 +956,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             }
 
             viewModelScope.launch {
+                if (!isMuseCheckCurrent(generation, item.account.id)) return@launch
                 repository.updateAccountUsage(
                     accountId = item.account.id,
                     usedPercent = parsed.usedPercent,
@@ -909,6 +978,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissMuseGuide() {
+        invalidateMuseCheck()
         _museGuideState.value = null
     }
 
@@ -1147,6 +1217,10 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     private fun colorToHex(color: Color): String {
         val rgb = color.toArgb() and 0xFFFFFF
         return String.format("#%06X", rgb)
+    }
+
+    companion object {
+        private const val MAX_BACKUP_BYTES = 10 * 1024 * 1024
     }
 
     override fun onCleared() {

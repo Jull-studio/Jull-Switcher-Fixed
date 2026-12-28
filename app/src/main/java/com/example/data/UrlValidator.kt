@@ -1,6 +1,7 @@
 package com.example.data
 
 import java.net.URI
+import java.net.URLDecoder
 import java.util.Locale
 
 /**
@@ -17,6 +18,7 @@ object UrlValidator {
         "log-in",
         "signin",
         "sign-in",
+        "sign_in",
         "auth",
         "oauth",
         "magic",
@@ -64,10 +66,31 @@ object UrlValidator {
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
         if (scheme != "https") return null
 
-        val host = uri.host?.trim().orEmpty()
-        if (host.isEmpty() || !host.contains('.') || host.contains(' ')) return null
+        // Never accept embedded credentials (user:pass@host): they leak to logs, history and
+        // can be used to disguise the real destination.
+        if (uri.rawUserInfo != null || uri.userInfo != null) return null
+
+        val host = uri.host?.trim().orEmpty().trim('[', ']')
+        if (!isAllowedHost(host)) return null
+
+        val port = uri.port
+        if (port != -1 && port !in 1..65535) return null
 
         return uri.toASCIIString()
+    }
+
+    private val NUMERIC_HOST_LABEL_REGEX = Regex("^(0x[0-9a-f]+|[0-9]+)$")
+
+    private fun isAllowedHost(rawHost: String): Boolean {
+        val host = rawHost.lowercase(Locale.ROOT)
+        if (host.isEmpty() || host.contains(' ') || host.contains(':')) return false
+        if (!host.contains('.')) return false
+        // Reject every IP literal (IPv4 dotted, decimal/octal/hex obfuscated forms) so private
+        // addresses such as 127.0.0.1 or 192.168.1.1 cannot be targeted.
+        val labels = host.split('.')
+        if (labels.any { it.isEmpty() }) return false
+        if (labels.all { NUMERIC_HOST_LABEL_REGEX.matches(it) }) return false
+        return true
     }
 
     /**
@@ -110,14 +133,37 @@ object UrlValidator {
         if (url.isNullOrBlank()) return true
         val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return true
         val path = uri.rawPath.orEmpty().lowercase(Locale.ROOT)
-        if (LOGIN_PATH_KEYWORDS.any { path.contains(it) }) return true
+        val segments = path.split('/').filter { it.isNotEmpty() }
+        if (LOGIN_PATH_KEYWORDS.any { keyword ->
+                if (keyword.contains('/')) {
+                    path.contains("/$keyword")
+                } else {
+                    segments.any { segment -> segmentMatchesLoginKeyword(segment, keyword) }
+                }
+            }
+        ) return true
 
         val query = uri.rawQuery.orEmpty().lowercase(Locale.ROOT)
         if (query.isNotEmpty()) {
-            val keys = query.split('&').map { it.substringBefore('=') }
+            val keys = query.split('&').map { part ->
+                val rawKey = part.substringBefore('=')
+                runCatching { URLDecoder.decode(rawKey, "UTF-8") }.getOrDefault(rawKey).lowercase(Locale.ROOT)
+            }
             if (keys.any { SENSITIVE_QUERY_KEYS.contains(it) }) return true
         }
         return false
+    }
+
+    /**
+     * Matches a full path segment such as "login", "login.php", "signin-google" or "oauth2",
+     * but NOT unrelated words like "author" (which merely starts with "auth").
+     */
+    private fun segmentMatchesLoginKeyword(segment: String, keyword: String): Boolean {
+        if (!segment.startsWith(keyword)) return false
+        if (segment.length == keyword.length) return true
+        val next = segment[keyword.length]
+        // Allow a digit (oauth2) or separator (login.php, sign-in-help); reject more letters.
+        return !next.isLetter()
     }
 
     fun extractHost(url: String): String {
